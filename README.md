@@ -20,6 +20,7 @@ Where
 - `<library>.pat` is the `pat` format to use to generate the final library (it is allowed to have other pat files in the folder).
 - `<library>.description` is a human readable description of the library with max len of 1024 chars.
 - `<library>.src.sha1` must contain the sha1 values of the original source file (deb, dll, etc..)
+- `<library>.meta` (optional) contains `key=value` filtering metadata compiled into `sigdb.sdb.txt` for automatic signature application (`lang`, `os`, `toolchain`, `linker_min`, `linker_max`, `linker_prefer_min`, `linker_prefer_max`).
 - `<bin format>` is the Rizin bin format name (use `rz-bin -L` to see the supported ones)
 - `<arch>` is the Rizin architecture name (use `rz-asm -L` to see the supported ones)
 - `<bits>` is the Rizin architecture bits (use `rz-asm -L` to see the supported ones based per architecture)
