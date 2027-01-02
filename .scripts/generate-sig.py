@@ -150,9 +150,9 @@ def main():
     pats = []
     formats = listdirs(sigdb_src)
     for frmt in formats:
-        if frmt.startswith("."):
-            # we ignore any folder starting with .
-            # this is needed for allowing CI data
+        if frmt.startswith(".") or frmt == "docs":
+            # we ignore any folder starting with . or docs/
+            # this is needed for allowing CI data and documentation
             # to be stored in the root folder of
             # the repository
             continue

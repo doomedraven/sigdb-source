@@ -18,6 +18,11 @@ EPILOG = ""
 TEST_XX = esc(31) + "XX" + esc(0)
 TEST_OK = esc(32) + "OK" + esc(0)
 
+MIN_FIXED_PRELUDE_BYTES = 16
+MIN_CRC_LEN = 4
+MAX_POSTLUDE_BYTES = 16
+BANNED_SYM_PREFIXES = ("case.0x", "case.default.0x", "fcn.", "loc.", "sub.", "reloc.")
+
 
 def is_empty_file(dirpath, subfpath):
     return os.path.getsize(os.path.join(dirpath, subfpath)) < 2
@@ -38,6 +43,131 @@ def test_text(dirpath, subfpath, verbose):
 
     if not errored and verbose:
         print(f"[{TEST_OK}] {subfpath}")
+
+    return errored
+
+
+def test_pat(dirpath, subfpath, fmt, arch, verbose):
+    if test_text(dirpath, subfpath, False):
+        return True
+
+    errored = False
+    filename = os.path.join(dirpath, subfpath)
+    n_sigs = 0
+    has_term = False
+    n_tail = 0
+    n_tail_ge_crc = 0
+    bad_fixed = 0
+    bad_crc = 0
+    bad_post = 0
+    bad_cil = 0
+    bad_sym = 0
+
+    with open(filename, "r", errors="replace") as fp:
+        for line_no, raw in enumerate(fp, 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line == "---":
+                has_term = True
+                break
+            toks = line.split(" ")
+            if len(toks) < 6:
+                errored = True
+                print(f"[{TEST_XX}] {subfpath}:{line_no}: malformed pat line (< 6 tokens).")
+                break
+            pre = toks[0]
+            if len(pre) == 0 or (len(pre) & 1):
+                errored = True
+                print(f"[{TEST_XX}] {subfpath}:{line_no}: invalid prelude length.")
+                break
+            try:
+                crc_len = int(toks[1], 16)
+                int(toks[2], 16)
+                fsize = int(toks[3], 16)
+            except ValueError:
+                errored = True
+                print(f"[{TEST_XX}] {subfpath}:{line_no}: invalid hex crc/size fields.")
+                break
+
+            if fsize == 0:
+                errored = True
+                print(f"[{TEST_XX}] {subfpath}:{line_no}: zero function size.")
+                break
+
+            fixed = sum(1 for i in range(0, len(pre), 2) if pre[i : i + 2] != "..")
+            if fixed < MIN_FIXED_PRELUDE_BYTES:
+                bad_fixed += 1
+            if crc_len < MIN_CRC_LEN:
+                bad_crc += 1
+            if fmt == "pe" and arch == "x86" and pre.startswith("03300100"):
+                bad_cil += 1
+
+            idx = 4
+            first_sym = ""
+            tail = ""
+            while idx < len(toks):
+                t = toks[idx]
+                if not t:
+                    idx += 1
+                    continue
+                if t.startswith((":", "^")):
+                    if t.startswith(":") and not first_sym and idx + 1 < len(toks):
+                        first_sym = toks[idx + 1]
+                    idx += 2
+                else:
+                    tail = t
+                    break
+
+            if not first_sym or first_sym.startswith(BANNED_SYM_PREFIXES):
+                bad_sym += 1
+
+            if tail:
+                if (len(tail) & 1) or (len(tail) // 2) > MAX_POSTLUDE_BYTES:
+                    bad_post += 1
+                # Only check entries with crc_len >= 9 (> max 8-byte relocation width)
+                # so legitimate 4/8-byte relocations right after a short CRC never
+                # trigger false shifted-postlude positives.
+                if crc_len >= 9:
+                    n_tail += 1
+                    ld = 0
+                    while ld * 2 < len(tail) and tail[ld * 2 : ld * 2 + 2] == "..":
+                        ld += 1
+                    if ld >= crc_len:
+                        n_tail_ge_crc += 1
+
+            n_sigs += 1
+
+    if n_sigs == 0:
+        errored = True
+        print(f"[{TEST_XX}] {subfpath}: contains 0 signatures.")
+    if not has_term:
+        errored = True
+        print(f"[{TEST_XX}] {subfpath}: missing '---' terminator.")
+    if bad_fixed:
+        errored = True
+        print(f"[{TEST_XX}] {subfpath}: {bad_fixed} entries have < {MIN_FIXED_PRELUDE_BYTES} fixed prelude bytes.")
+    if bad_crc:
+        errored = True
+        print(f"[{TEST_XX}] {subfpath}: {bad_crc} entries have crc_len < {MIN_CRC_LEN}.")
+    if bad_post:
+        errored = True
+        print(f"[{TEST_XX}] {subfpath}: {bad_post} entries exceed {MAX_POSTLUDE_BYTES}-byte postlude cap.")
+    if bad_cil:
+        errored = True
+        print(f"[{TEST_XX}] {subfpath}: {bad_cil} native PE entries contain C++/CLI IL headers (03300100).")
+    if bad_sym:
+        errored = True
+        print(f"[{TEST_XX}] {subfpath}: {bad_sym} entries have missing or banned symbol names.")
+    if n_tail >= 20 and (n_tail_ge_crc / n_tail) >= 0.95:
+        errored = True
+        print(
+            f"[{TEST_XX}] {subfpath}: {n_tail_ge_crc}/{n_tail} postludes have leading_dots >= crc_len "
+            "(likely pre-Nov-2022 shifted postlude bug; run generate-pat.py --fix-shifted-postlude)."
+        )
+
+    if not errored and verbose:
+        print(f"[{TEST_OK}] {subfpath} ({n_sigs} sigs)")
 
     return errored
 
@@ -100,17 +230,19 @@ def main():
     for directory in os.listdir(path=root_dir):
         dirpath = os.path.join(root_dir, directory)
 
-        if directory.startswith(".") or not os.path.isdir(dirpath):
-            # ignore any file or any directory starting with .
+        if directory.startswith(".") or directory == "docs" or not os.path.isdir(dirpath):
+            # ignore hidden folders and documentation directories
             continue
 
         for subpath in glob.glob("*/*/*", root_dir=dirpath, recursive=False):
+            parts = subpath.split(os.sep)
+            arch = parts[0]
             libname = os.path.basename(subpath)
             pat_path = os.path.join(subpath, libname + ".pat")
             descr_path = os.path.join(subpath, libname + ".description")
             sha1_path = os.path.join(subpath, libname + ".src.sha1")
 
-            if test_text(dirpath, pat_path, args.verbose):
+            if test_pat(dirpath, pat_path, directory, arch, args.verbose):
                 has_failed = True
 
             if test_text(dirpath, descr_path, args.verbose):

@@ -27,6 +27,8 @@ Where
 
 ### Example generation of new library
 
+See [docs/GENERATION.md](docs/GENERATION.md) for the required pattern filtering thresholds (`--min-fixed-bytes 16`, `--min-crc-len 4`, `--max-postlude 16`), empirical rationale, relocation-based archive extraction (`.scripts/archive-to-pat.py`), and per-ecosystem guidelines.
+
 ```
 # Find arch, bits and format
 $ rz-asm -L | grep tricore
@@ -36,11 +38,15 @@ bin  elf         ELF format plugin (LGPL3)
 
 # Create folders and files
 $ mkdir -p sigdb-source/elf/tricore/32/mylibrary
-$ echo "My Library Description" > sigdb-source/elf/tricore/32/mylibrary.description
-$ sha1sum sources.zip > sigdb-source/elf/tricore/32/mylibrary.src.sha1
+$ echo "My Library Description" > sigdb-source/elf/tricore/32/mylibrary/mylibrary.description
+$ sha1sum tricore-lib.a > sigdb-source/elf/tricore/32/mylibrary/mylibrary.src.sha1
 
-# Resolve automatically conflicts and generate the final pat file
-$ python .scripts/generate-pat.py --auto --input /path/to/signature.pat --output sigdb-source/elf/tricore/32/mylibrary/mylibrary.pat
+# Option A: Generate directly from static archives (.a, .lib, .apk, .pkg.tar.zst)
+$ python3 .scripts/archive-to-pat.py --format elf --arch x86 --bits 64 --strip-crt-stl \
+    -i libfoo.a -o sigdb-source/elf/x86/64/mylibrary/mylibrary.pat
+
+# Option B: Filter and merge existing .pat files
+$ python3 .scripts/generate-pat.py --auto --input /path/to/signature.pat --output sigdb-source/elf/tricore/32/mylibrary/mylibrary.pat
 ```
 
 ## Generate .sig files
