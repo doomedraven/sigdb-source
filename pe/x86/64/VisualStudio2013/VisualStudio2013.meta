@@ -1,0 +1,3 @@
+toolchain=msvc
+linker_min=12.00
+linker_max=12.99

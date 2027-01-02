@@ -5,6 +5,7 @@
 
 import sys
 import os
+import re
 import glob
 import argparse
 
@@ -17,6 +18,16 @@ DESCRIPTION = "Rizin source signature database linter"
 EPILOG = ""
 TEST_XX = esc(31) + "XX" + esc(0)
 TEST_OK = esc(32) + "OK" + esc(0)
+VALID_META_KEYS = {
+    "lang",
+    "os",
+    "toolchain",
+    "linker_min",
+    "linker_max",
+    "linker_prefer_min",
+    "linker_prefer_max",
+}
+LINKER_VER_RE = re.compile(r"^(\d+)(?:\.(\d+))?$")
 
 
 def is_empty_file(dirpath, subfpath):
@@ -76,6 +87,81 @@ def test_sha1(dirpath, subfpath, verbose):
     return errored
 
 
+def parse_linker_ver(val):
+    m = LINKER_VER_RE.match(val)
+    if not m:
+        return None
+    major = int(m.group(1))
+    minor = int(m.group(2)) if m.group(2) is not None else None
+    return (major, minor)
+
+
+def test_meta(dirpath, subfpath, verbose):
+    if not is_file_of(dirpath, subfpath):
+        return False
+
+    errored = False
+    seen = {}
+    filename = os.path.join(dirpath, subfpath)
+    with open(filename, "r", encoding="utf-8") as fp:
+        for line_no, raw in enumerate(fp, 1):
+            line = raw.strip()
+            if not line:
+                continue
+            if "=" not in line:
+                errored = True
+                print(f"[{TEST_XX}] {subfpath}:{line_no}: expected key=value.")
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if key not in VALID_META_KEYS:
+                errored = True
+                print(f"[{TEST_XX}] {subfpath}:{line_no}: unknown metadata key '{key}'.")
+                continue
+            if not val:
+                errored = True
+                print(f"[{TEST_XX}] {subfpath}:{line_no}: empty value for '{key}'.")
+                continue
+            if key in seen:
+                errored = True
+                print(f"[{TEST_XX}] {subfpath}:{line_no}: duplicate metadata key '{key}'.")
+                continue
+            if (
+                key in ("linker_min", "linker_max", "linker_prefer_min", "linker_prefer_max")
+                and parse_linker_ver(val) is None
+            ):
+                errored = True
+                print(f"[{TEST_XX}] {subfpath}:{line_no}: invalid linker version '{val}'.")
+                continue
+            seen[key] = val
+
+    if not seen:
+        errored = True
+        print(f"[{TEST_XX}] {subfpath}: is empty.")
+
+    for lo_key, hi_key in (
+        ("linker_min", "linker_max"),
+        ("linker_prefer_min", "linker_prefer_max"),
+    ):
+        if lo_key in seen and hi_key in seen:
+            lo = parse_linker_ver(seen[lo_key])
+            hi = parse_linker_ver(seen[hi_key])
+            if lo is not None and hi is not None:
+                lo_cmp = (lo[0], lo[1] if lo[1] is not None else 0)
+                hi_cmp = (hi[0], hi[1] if hi[1] is not None else 0xFFFFFFFF)
+                if lo_cmp > hi_cmp:
+                    errored = True
+                    print(
+                        f"[{TEST_XX}] {subfpath}: {lo_key} ({seen[lo_key]}) > {hi_key} ({seen[hi_key]})."
+                    )
+
+    if not errored and verbose:
+        print(f"[{TEST_OK}] {subfpath}")
+
+    return errored
+
+
 def main():
     parser = argparse.ArgumentParser(
         usage="%(prog)s [options] directory",
@@ -109,6 +195,7 @@ def main():
             pat_path = os.path.join(subpath, libname + ".pat")
             descr_path = os.path.join(subpath, libname + ".description")
             sha1_path = os.path.join(subpath, libname + ".src.sha1")
+            meta_path = os.path.join(subpath, libname + ".meta")
 
             if test_text(dirpath, pat_path, args.verbose):
                 has_failed = True
@@ -117,6 +204,9 @@ def main():
                 has_failed = True
 
             if test_sha1(dirpath, sha1_path, args.verbose):
+                has_failed = True
+
+            if test_meta(dirpath, meta_path, args.verbose):
                 has_failed = True
 
     if has_failed:

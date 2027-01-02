@@ -39,6 +39,43 @@ def read_description_or_die(path):
         sys.exit(1)
 
 
+def read_meta(path):
+    if not os.path.isfile(path):
+        return None
+    entries = []
+    with open(path, "r", encoding="utf-8") as fp:
+        for line in fp:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if "=" not in stripped:
+                print("Error: '{}' contains invalid metadata line '{}'".format(path, stripped))
+                sys.exit(1)
+            key, val = stripped.split("=", 1)
+            key = key.strip()
+            val = val.strip()
+            if not key or not val:
+                print("Error: '{}' contains empty key or value '{}'".format(path, stripped))
+                sys.exit(1)
+            entries.append((key, val))
+    return entries if entries else None
+
+
+def write_sigdb_meta(sigdb_out, meta_map):
+    if not meta_map:
+        return
+    meta_out = os.path.join(sigdb_out, "sigdb.sdb.txt")
+    lines = []
+    for rel_path in sorted(meta_map.keys()):
+        lines.append("/" + rel_path)
+        for key, val in meta_map[rel_path]:
+            lines.append("{}={}".format(key, val))
+        lines.append("")
+    with open(meta_out, "w", encoding="utf-8", newline="\n") as fp:
+        fp.write("\n".join(lines))
+    print("Generated {} metadata entries in {}".format(len(meta_map), meta_out))
+
+
 def listdirs(path):
     d = [name for name in os.listdir(path) if os.path.isdir(os.path.join(path, name))]
     d.sort()
@@ -115,6 +152,12 @@ def main():
         help="simulates the generation but does not create the files",
         action="store_true",
     )
+    parser.add_argument(
+        "--meta-only",
+        default=False,
+        help="only generate sigdb.sdb.txt from .meta files without rebuilding .sig files",
+        action="store_true",
+    )
     args = parser.parse_args()
 
     if (
@@ -136,7 +179,7 @@ def main():
     elif not os.path.isdir(sigdb_out):
         print("Error: path '{}' does not exists".format(sigdb_out))
         sys.exit(1)
-    elif not args.test and not args.overwrite and len(listdirs(sigdb_out)) > 0:
+    elif not args.test and not args.overwrite and not args.meta_only and len(listdirs(sigdb_out)) > 0:
         print(
             "Error: '{}' already contains some folders. please use an empty folder (overwrite is not allowed)".format(
                 sigdb_out
@@ -148,6 +191,7 @@ def main():
     print("output:", sigdb_out)
 
     pats = []
+    meta_map = {}
     formats = listdirs(sigdb_src)
     for frmt in formats:
         if frmt.startswith("."):
@@ -164,24 +208,33 @@ def main():
             for bits in abits:
                 bits_src = os.path.join(arch_src, bits)
                 outdir = os.path.join(sigdb_out, frmt, arch, bits)
-                if not args.test and not os.path.isdir(outdir):
+                if not args.test and not args.meta_only and not os.path.isdir(outdir):
                     os.makedirs(outdir)
                 libs = listdirs(bits_src)
                 for lib in libs:
                     lib_src = os.path.join(bits_src, lib, lib + ".pat")
                     lib_dsc = os.path.join(bits_src, lib, lib + ".description")
+                    lib_meta = os.path.join(bits_src, lib, lib + ".meta")
                     lib_out = os.path.join(sigdb_out, frmt, arch, bits, lib + ".sig")
                     file_exists_or_die(lib_src)
                     file_exists_or_die(lib_dsc)
                     description = read_description_or_die(lib_dsc)
+                    meta_entries = read_meta(lib_meta)
+                    if meta_entries:
+                        rel_sig = "/".join([frmt, arch, bits, lib + ".sig"])
+                        meta_map[rel_sig] = meta_entries
                     pats.append(
                         SigMake(
                             lib_src, lib_out, description, arch, bits, args.no_postlude
                         )
                     )
 
-    for pat in pats:
-        pat.generate(args.rz_sign, args.test)
+    if not args.meta_only:
+        for pat in pats:
+            pat.generate(args.rz_sign, args.test)
+
+    if not args.test:
+        write_sigdb_meta(sigdb_out, meta_map)
 
 
 if __name__ == "__main__":
